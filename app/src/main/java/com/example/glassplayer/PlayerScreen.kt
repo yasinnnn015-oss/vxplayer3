@@ -52,6 +52,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -857,6 +859,9 @@ fun PlayerScreen(
                 val hPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
                 val sizePx = hPx * subSize
                 val marginPx = with(LocalDensity.current) { 16.dp.roundToPx() }
+                // while dragging, the subtitle sticks to the middle of the screen within this distance
+                val snapPx = with(LocalDensity.current) { 14.dp.toPx() }
+                val view = LocalView.current
                 Layout(
                     content = {
                         Box(
@@ -872,6 +877,11 @@ fun PlayerScreen(
                                             val slop = viewConfiguration.touchSlop
                                             var moved = false
                                             var multi = false
+                                            // rawX/rawB follow the finger; subCx/subBottom may be held at the middle
+                                            var rawX = subCx
+                                            var rawB = subBottom
+                                            var snappedX = kotlin.math.abs(subCx - 0.5f) * wPx < 1f
+                                            var snappedY = kotlin.math.abs(subBottom - (1f - size.height / hPx) / 2f) * hPx < 1f
                                             do {
                                                 val event = awaitPointerEvent()
                                                 if (event.changes.count { it.pressed } > 1) multi = true
@@ -881,8 +891,20 @@ fun PlayerScreen(
                                                     if (moved || multi) {
                                                         val pan = event.calculatePan()
                                                         val zoom = event.calculateZoom()
-                                                        subCx = (subCx + pan.x / wPx).coerceIn(0f, 1f)
-                                                        subBottom = (subBottom - pan.y / hPx).coerceIn(0f, 0.95f)
+                                                        // highest position: the subtitle touches the top of the screen
+                                                        val maxB = (1f - size.height / hPx).coerceAtLeast(0f)
+                                                        val midB = maxB / 2f
+                                                        rawX = ((if (multi) subCx else rawX) + pan.x / wPx).coerceIn(0f, 1f)
+                                                        rawB = ((if (multi) subBottom else rawB) - pan.y / hPx).coerceIn(0f, maxB)
+                                                        val snapX = !multi && kotlin.math.abs(rawX - 0.5f) * wPx <= snapPx
+                                                        val snapY = !multi && kotlin.math.abs(rawB - midB) * hPx <= snapPx
+                                                        if ((snapX && !snappedX) || (snapY && !snappedY)) {
+                                                            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                                                        }
+                                                        snappedX = snapX
+                                                        snappedY = snapY
+                                                        subCx = if (snapX) 0.5f else rawX
+                                                        subBottom = if (snapY) midB else rawB
                                                         if (zoom != 1f) subSize = (subSize * zoom).coerceIn(0.025f, 0.2f)
                                                     }
                                                     event.changes.forEach { if (it.positionChanged()) it.consume() }
@@ -1226,7 +1248,7 @@ fun PlayerScreen(
                                     )
                                     Text("Height from bottom", color = Color.White.copy(0.7f), fontSize = 13.sp)
                                     Slider(
-                                        value = subBottom.coerceIn(0f, 0.4f), onValueChange = { subBottom = it }, valueRange = 0f..0.4f,
+                                        value = subBottom.coerceIn(0f, 0.95f), onValueChange = { subBottom = it }, valueRange = 0f..0.95f,
                                         colors = SliderDefaults.colors(
                                             thumbColor = Color.White, activeTrackColor = Purple,
                                             inactiveTrackColor = Color.White.copy(0.2f)
@@ -1234,7 +1256,7 @@ fun PlayerScreen(
                                     )
                                     Text("Border (px)", color = Color.White.copy(0.7f), fontSize = 13.sp)
                                     Slider(
-                                        value = subBorder, onValueChange = { subBorder = it }, valueRange = 0f..8f,
+                                        value = subBorder, onValueChange = { subBorder = it }, valueRange = 0f..10f,
                                         colors = SliderDefaults.colors(
                                             thumbColor = Color.White, activeTrackColor = Purple,
                                             inactiveTrackColor = Color.White.copy(0.2f)
@@ -1264,7 +1286,7 @@ fun PlayerScreen(
                                     }
                                     GlassChip(
                                         { menu = null; resumeAfterPick = player.playWhenReady; subPicker.launch(arrayOf("*/*")) },
-                                        Modifier.fillMaxWidth().padding(vertical = 10.dp), icon = Icons.Rounded.FolderOpen, label = "Load subtitle from file…"
+                                        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 16.dp), icon = Icons.Rounded.FolderOpen, label = "Load subtitle from file…"
                                     )
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         GlassChip({ subSize = 0.0533f; subBottom = 0.08f; subCx = 0.5f; subBorder = 3f; subColor = Color.White.toArgb(); subFontName = "Medium" }, label = "Reset")
