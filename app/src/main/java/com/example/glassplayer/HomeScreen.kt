@@ -58,9 +58,8 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.SortByAlpha
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.VideoLibrary
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -135,8 +134,8 @@ private sealed interface Dlg {
 enum class SortMode(val label: String) {
     NameAsc("Name  A → Z"),
     NameDesc("Name  Z → A"),
-    TimeAsc("Time  old → new"),
-    TimeDesc("Time  new → old")
+    TimeAsc("Date  old → new"),
+    TimeDesc("Date  new → old")
 }
 
 private fun sortVideos(list: List<DeviceVideo>, mode: SortMode): List<DeviceVideo> {
@@ -465,9 +464,10 @@ fun HomeScreen(videoList: LazyListState, onPlay: (List<PlayItem>, Int) -> Unit) 
     }
     BackHandler(enabled = selectionMode && dlg == null) { exitSelection() }
     BackHandler(enabled = dlg != null) { dlg = null }
+    BackHandler(enabled = showSort) { showSort = false }
 
     Box(Modifier.fillMaxSize().background(HomeBg)) {
-        val blurR by animateDpAsState(if (dlg != null) 22.dp else 0.dp, glideSpec(300), label = "homeBlur")
+        val blurR by animateDpAsState(if (dlg != null || showSort) 22.dp else 0.dp, glideSpec(300), label = "homeBlur")
         Box(Modifier.fillMaxSize().then(if (blurR > 0.dp) Modifier.blur(blurR) else Modifier)) {
             HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
                 Box(Modifier.fillMaxSize().graphicsLayer {
@@ -534,6 +534,14 @@ fun HomeScreen(videoList: LazyListState, onPlay: (List<PlayItem>, Int) -> Unit) 
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
+
+        SortDialog(
+            visible = showSort, mode = sortMode, onDismiss = { showSort = false },
+            onSort = { m ->
+                sortMode = m
+                settings.edit().putString("sort_by", m.name).apply()
+            }
+        )
 
         GlassDialog(visible = dlg != null, onDismiss = { dlg = null }) {
             // popup -> popup (e.g. Menu -> Rename / Delete): the content glides over to the next one,
@@ -683,7 +691,7 @@ private fun LibraryPage(
                     }
                     GlassButton(Icons.Rounded.Search, onToggleSearch)
                     Spacer(Modifier.width(10.dp))
-                    GlassButton(Icons.Rounded.SortByAlpha, onToggleSort)
+                    GlassButton(SortArrows, onToggleSort)
                 }
             }
             }
@@ -723,47 +731,6 @@ private fun LibraryPage(
                         cursorColor = Purple
                     )
                 )
-            }
-        }
-
-        item(key = "animated_video_sort_options") {
-            AnimatedVisibility(
-                visible = showSort,
-                enter = fadeIn(enterSpec(240)) + expandVertically(enterSpec(340)) +
-                    scaleIn(enterSpec(340), initialScale = 0.96f),
-                exit = fadeOut(exitSpec(140)) + shrinkVertically(exitSpec(220)) +
-                    scaleOut(exitSpec(200), targetScale = 0.97f)
-            ) {
-                Glass(Modifier.padding(bottom = 12.dp).fillMaxWidth(), RoundedCornerShape(24.dp)) {
-                    val byName = sortMode == SortMode.NameAsc || sortMode == SortMode.NameDesc
-                    val ascending = sortMode == SortMode.NameAsc || sortMode == SortMode.TimeAsc
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // what to sort by
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SortChoice(
-                                "Time", !byName, { onSort(SortMode.TimeDesc) },
-                                Modifier.weight(1f), Icons.Rounded.Schedule
-                            )
-                            SortChoice(
-                                "Name", byName, { onSort(SortMode.NameAsc) },
-                                Modifier.weight(1f), Icons.Rounded.SortByAlpha
-                            )
-                        }
-                        // which direction (labels follow the chosen criterion)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SortChoice(
-                                if (byName) "A → Z" else "Old → New", ascending,
-                                { onSort(if (byName) SortMode.NameAsc else SortMode.TimeAsc) },
-                                Modifier.weight(1f)
-                            )
-                            SortChoice(
-                                if (byName) "Z → A" else "New → Old", !ascending,
-                                { onSort(if (byName) SortMode.NameDesc else SortMode.TimeDesc) },
-                                Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
             }
         }
 
@@ -861,6 +828,70 @@ private fun SelectionBar(
     }
 }
 
+/** Stroke-only icon on a 24 x 24 grid with round ends. */
+private fun lineIcon(name: String, width: Float, draw: androidx.compose.ui.graphics.vector.PathBuilder.() -> Unit): ImageVector =
+    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
+        .addPath(
+            pathData = androidx.compose.ui.graphics.vector.PathData(draw),
+            stroke = androidx.compose.ui.graphics.SolidColor(Color.White),
+            strokeLineWidth = width,
+            strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round,
+            strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round
+        )
+        .build()
+
+/** Sort button: one arrow down, one arrow up. */
+private val SortArrows: ImageVector by lazy {
+    lineIcon("SortArrows", 2f) {
+        moveTo(8f, 5f); verticalLineTo(19f); moveTo(4f, 15f); lineTo(8f, 19f); lineTo(12f, 15f)
+        moveTo(16f, 19f); verticalLineTo(5f); moveTo(12f, 9f); lineTo(16f, 5f); lineTo(20f, 9f)
+    }
+}
+
+/** A over Z with a down arrow. */
+private val SortLetters: ImageVector by lazy {
+    lineIcon("SortLetters", 1.8f) {
+        moveTo(4f, 10f); lineTo(7f, 3f); lineTo(10f, 10f); moveTo(5.2f, 7.6f); horizontalLineTo(8.8f)
+        moveTo(4.5f, 14f); horizontalLineTo(9.5f); lineTo(4.5f, 21f); horizontalLineTo(9.5f)
+        moveTo(17f, 3.5f); verticalLineTo(20f); moveTo(13.5f, 16.5f); lineTo(17f, 20f); lineTo(20.5f, 16.5f)
+    }
+}
+
+@Composable
+private fun SortDialog(visible: Boolean, mode: SortMode, onDismiss: () -> Unit, onSort: (SortMode) -> Unit) {
+    val byName = mode == SortMode.NameAsc || mode == SortMode.NameDesc
+    val first = mode == SortMode.NameAsc || mode == SortMode.TimeDesc   // A → Z / Newest
+    Box(Modifier.fillMaxSize()) {
+        Scrim(visible, onDismiss, 0.55f)
+        PopIn(visible, Modifier.align(Alignment.Center)) {
+            // same surface as the video cards: glass over the page colour
+            Glass(
+                Modifier.padding(16.dp).widthIn(max = 420.dp).fillMaxWidth()
+                    .background(HomeBg, RoundedCornerShape(28.dp))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+                RoundedCornerShape(28.dp)
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SortChoice("Name", byName, { if (!byName) onSort(SortMode.NameAsc) }, Modifier.fillMaxWidth(), SortLetters)
+                    SortChoice("Date", !byName, { if (byName) onSort(SortMode.TimeDesc) }, Modifier.fillMaxWidth(), Icons.Rounded.CalendarMonth)
+                    Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(Color.White.copy(0.10f)))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SortChoice(
+                            if (byName) "A → Z" else "Newest", first,
+                            { onSort(if (byName) SortMode.NameAsc else SortMode.TimeDesc) }, Modifier.weight(1f)
+                        )
+                        SortChoice(
+                            if (byName) "Z → A" else "Oldest", !first,
+                            { onSort(if (byName) SortMode.NameDesc else SortMode.TimeAsc) }, Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A rounded row with a radio dot, a label and an optional icon on the right. */
 @Composable
 private fun SortChoice(
     label: String,
@@ -869,25 +900,34 @@ private fun SortChoice(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null
 ) {
-    val bg by animateColorAsState(if (selected) Purple.copy(0.40f) else Color.White.copy(0.07f), glideSpec(240), label = "sortBg")
-    val border by animateColorAsState(if (selected) Purple else Color.White.copy(0.15f), glideSpec(240), label = "sortBorder")
+    val bg by animateColorAsState(if (selected) Purple.copy(0.20f) else Color.White.copy(0.04f), glideSpec(240), label = "sortBg")
+    val border by animateColorAsState(if (selected) Purple else Color.White.copy(0.06f), glideSpec(240), label = "sortBorder")
+    val ring by animateColorAsState(if (selected) Purple else Color.White.copy(0.35f), glideSpec(240), label = "sortRing")
+    val dot by animateFloatAsState(if (selected) 1f else 0f, pressSpec(), label = "sortDot")
     val src = remember { MutableInteractionSource() }
-    Box(
-        modifier.height(46.dp)
-            .pressScale(src, 0.95f)
-            .clip(RoundedCornerShape(16.dp))
+    val shape = RoundedCornerShape(20.dp)
+    Row(
+        modifier.height(if (icon != null) 64.dp else 56.dp)
+            .pressScale(src, 0.96f)
+            .clip(shape)
             .background(bg)
-            .border(1.dp, border, RoundedCornerShape(16.dp))
-            .clickable(interactionSource = src, indication = null, onClick = onClick),
-        contentAlignment = Alignment.Center
+            .border(1.5.dp, border, shape)
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            .padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (icon != null) Icon(icon, null, tint = if (selected) Purple else Color.White.copy(0.8f), modifier = Modifier.size(20.dp))
-            Text(
-                label, color = Color.White, fontSize = 14.sp, maxLines = 1,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+        Box(Modifier.size(22.dp).border(2.dp, ring, RoundedCornerShape(50)), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.size(12.dp)
+                    .graphicsLayer { scaleX = dot; scaleY = dot; alpha = dot.coerceIn(0f, 1f) }
+                    .background(Purple, RoundedCornerShape(50))
             )
         }
+        Text(
+            label, color = Color.White, fontSize = 17.sp, maxLines = 1, fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f).padding(start = 16.dp)
+        )
+        if (icon != null) Icon(icon, null, tint = Color.White.copy(if (selected) 1f else 0.65f), modifier = Modifier.size(28.dp))
     }
 }
 
@@ -968,15 +1008,52 @@ private fun LinkPage(
 
 // ---------------------------------------------------------------- bottom bar + dialog
 
+/** Camera icon with softer corners than the stock Material one. */
+private val RoundVideocam: ImageVector by lazy {
+    val white = androidx.compose.ui.graphics.SolidColor(Color.White)
+    ImageVector.Builder("RoundVideocam", 24.dp, 24.dp, 24f, 24f)
+        .addPath(
+            // body: 3..17.4 x 6..18, corner radius 4
+            pathData = androidx.compose.ui.graphics.vector.PathData {
+                moveTo(7f, 6f)
+                horizontalLineTo(13.4f)
+                arcTo(4f, 4f, 0f, false, true, 17.4f, 10f)
+                verticalLineTo(14f)
+                arcTo(4f, 4f, 0f, false, true, 13.4f, 18f)
+                horizontalLineTo(7f)
+                arcTo(4f, 4f, 0f, false, true, 3f, 14f)
+                verticalLineTo(10f)
+                arcTo(4f, 4f, 0f, false, true, 7f, 6f)
+                close()
+            },
+            fill = white
+        )
+        .addPath(
+            // lens: the round stroke softens its corners
+            pathData = androidx.compose.ui.graphics.vector.PathData {
+                moveTo(18f, 11f)
+                lineTo(20.4f, 8.8f)
+                verticalLineTo(15.2f)
+                lineTo(18f, 13f)
+                close()
+            },
+            fill = white, stroke = white, strokeLineWidth = 2f,
+            strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round
+        )
+        .build()
+}
+
 @Composable
 private fun GlassNavBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
-    Glass(
+    // one flat layer at 70% opacity (30% see-through)
+    Box(
         modifier.navigationBarsPadding().padding(horizontal = 40.dp, vertical = 14.dp).fillMaxWidth()
-            .background(Color(0x800B0B1A), RoundedCornerShape(50)),
-        RoundedCornerShape(50)
+            .clip(RoundedCornerShape(50))
+            .background(Color(0xFF0B0B1A).copy(alpha = 0.70f))
+            .border(1.dp, GlassBorder, RoundedCornerShape(50))
     ) {
         Row(Modifier.padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            NavItem(Icons.Rounded.Videocam, "Videos", selected == 0, { onSelect(0) }, Modifier.weight(1f))
+            NavItem(RoundVideocam, "Videos", selected == 0, { onSelect(0) }, Modifier.weight(1f))
             NavItem(Icons.Rounded.Link, "Link", selected == 1, { onSelect(1) }, Modifier.weight(1f))
         }
     }

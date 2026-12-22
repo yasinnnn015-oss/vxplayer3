@@ -88,7 +88,7 @@ val LocalLightGlass = compositionLocalOf { false }
 // Brushes without a fixed size are created once and shared by every glass surface
 // (the old version allocated three brushes per surface on every recomposition).
 private val GlassFill = Brush.linearGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.06f)))
-private val GlassBorder = Brush.linearGradient(listOf(Color.White.copy(0.55f), Color.White.copy(0.06f), Color.White.copy(0.22f)))
+internal val GlassBorder = Brush.linearGradient(listOf(Color.White.copy(0.55f), Color.White.copy(0.06f), Color.White.copy(0.22f)))
 private val GlassDim = Color.Black.copy(alpha = 0.28f)
 
 @Composable

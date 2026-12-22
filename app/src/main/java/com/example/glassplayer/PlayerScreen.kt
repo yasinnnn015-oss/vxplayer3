@@ -15,6 +15,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.RenderersFactory
+import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.compose.ui.geometry.Offset
@@ -153,6 +155,12 @@ private fun ExoPlayer.pick(type: Int, group: Tracks.Group, i: Int) {
 
 // ---------------------------------------------------------------- subtitle file helpers
 
+/** File picker that does not count as "leaving the app", so the player does not jump into PiP. */
+private class OpenSubtitle : ActivityResultContracts.OpenDocument() {
+    override fun createIntent(context: Context, input: Array<String>) =
+        super.createIntent(context, input).addFlags(android.content.Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+}
+
 private class PreparedSub(val uri: Uri, val name: String, val mime: String)
 
 /** Reads the chosen subtitle, fixes its encoding (Farsi files are often Windows-1256) and
@@ -220,6 +228,78 @@ private fun PlayButton(icon: ImageVector, onClick: () -> Unit, modifier: Modifie
             modifier = Modifier.align(Alignment.Center),
             label = "playIcon"
         ) { ic -> Icon(ic, null, tint = Color.White, modifier = Modifier.size(40.dp)) }
+    }
+}
+
+// ---------------------------------------------------------------- extra subtitle
+
+/** Reads text track number [track] of the playlist item [item] and reports its current line. */
+@OptIn(UnstableApi::class)
+@Composable
+private fun ExtraSubtitle(player: ExoPlayer, item: Int, track: Int, onCue: (String) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    DisposableEffect(player, item, track) {
+        val textOnly = RenderersFactory { handler, _, _, textOutput, _ ->
+            arrayOf(TextRenderer(textOutput, handler.looper))
+        }
+        val source = DefaultMediaSourceFactory(context).setDataSourceFactory(
+            androidx.media3.datasource.DefaultDataSource.Factory(
+                context, DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+            )
+        )
+        val p = ExoPlayer.Builder(context, textOnly).setMediaSourceFactory(source).build()
+        p.addListener(object : Player.Listener {
+            var chosen = false
+            override fun onCues(cueGroup: CueGroup) {
+                onCue(cueGroup.cues.mapNotNull { it.text?.toString() }.joinToString("\n"))
+            }
+            override fun onTracksChanged(tracks: Tracks) {
+                if (chosen) return
+                val (g, i) = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT && it.isSupported }
+                    .flatMap { g -> (0 until g.length).map { g to it } }
+                    .getOrNull(track) ?: return
+                chosen = true
+                p.pick(C.TRACK_TYPE_TEXT, g, i)
+            }
+        })
+        p.setMediaItem(player.getMediaItemAt(item), player.currentPosition)
+        p.prepare()
+        val follow = scope.launch {
+            while (true) {
+                if (p.playbackParameters.speed != player.playbackParameters.speed)
+                    p.setPlaybackSpeed(player.playbackParameters.speed)
+                p.playWhenReady = player.isPlaying
+                if (p.playbackState == Player.STATE_READY &&
+                    kotlin.math.abs(p.currentPosition - player.currentPosition) > 300
+                ) p.seekTo(player.currentPosition)
+                delay(200)
+            }
+        }
+        onDispose {
+            follow.cancel()
+            p.release()
+            onCue("")
+        }
+    }
+}
+
+/** Subtitle track button: solid accent colour when it is on. */
+@Composable
+private fun TrackChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (selected) Purple else Color.White.copy(0.10f), glideSpec(240), label = "trackBg")
+    val src = remember { MutableInteractionSource() }
+    Box(
+        Modifier.height(40.dp)
+            .pressScale(src, 0.92f)
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .border(1.dp, Color.White.copy(0.18f), RoundedCornerShape(50))
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -412,18 +492,30 @@ fun PlayerScreen(
         items.getOrNull(currentIndex)?.let { settings.edit().putString("last_video", it.uri.toString()).apply() }
     }
 
+    // ---- extra subtitles ----
+    // ExoPlayer shows only one text track at a time, so every extra one gets a small text-only
+    // player that follows the main one. Values are the tracks' places in the Track list.
+    var extraSubs by remember { mutableStateOf(emptySet<Int>()) }
+    val extraCues = remember { mutableStateMapOf<Int, String>() }
+    LaunchedEffect(currentIndex) { extraSubs = emptySet() }
+    extraSubs.forEach { n ->
+        key(currentIndex, n) { ExtraSubtitle(player, currentIndex, n) { extraCues[n] = it } }
+    }
+
     // ---- subtitle from file ----
-    val subPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
+    var resumeAfterPick by remember { mutableStateOf(false) }
+    val subPicker = rememberLauncherForActivityResult(OpenSubtitle()) { u ->
+        if (u == null) player.playWhenReady = resumeAfterPick
         if (u != null) {
             scope.launch {
                 val sub = withContext(Dispatchers.IO) { runCatching { prepareSubtitle(context, u) }.getOrNull() }
                 val item = player.currentMediaItem
                 if (sub == null || item == null) {
+                    player.playWhenReady = resumeAfterPick
                     hud = Hud(Icons.Rounded.ClosedCaption, "Couldn't read subtitle", Alignment.TopCenter)
                 } else {
                     val pos = player.currentPosition
                     val idx = player.currentMediaItemIndex
-                    val wasPlaying = player.playWhenReady
                     val newSub = MediaItem.SubtitleConfiguration.Builder(sub.uri)
                         .setMimeType(sub.mime)
                         .setLabel(sub.name)
@@ -434,10 +526,20 @@ fun PlayerScreen(
                     val newItem = item.buildUpon().setSubtitleConfigurations(old + newSub).build()
                     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
+                    // keep what is already on screen; the new file is added to it
+                    val shownNow = player.currentTracks.groups
+                        .filter { it.type == C.TRACK_TYPE_TEXT && it.isSupported }
+                        .flatMap { g -> (0 until g.length).map { g.isTrackSelected(it) } }
+                        .indexOf(true)
+                    if (subsEnabled && shownNow >= 0) extraSubs = extraSubs + shownNow
+                    else extraSubs = emptySet()
                     pendingSub = sub.name
-                    player.replaceMediaItem(idx, newItem)
-                    player.seekTo(idx, pos)
-                    player.playWhenReady = wasPlaying
+                    // replaceMediaItem() keeps the old source when the video uri is unchanged, so the
+                    // new subtitle never appeared. Setting the playlist again rebuilds the source.
+                    val playlist = List(player.mediaItemCount) { if (it == idx) newItem else player.getMediaItemAt(it) }
+                    player.setMediaItems(playlist, idx, pos)
+                    player.prepare()
+                    player.playWhenReady = resumeAfterPick
                     hud = Hud(Icons.Rounded.ClosedCaption, "Subtitle loaded", Alignment.TopCenter)
                 }
             }
@@ -446,7 +548,7 @@ fun PlayerScreen(
     // once the new text track appears, select it explicitly
     LaunchedEffect(tracks) {
         val label = pendingSub ?: return@LaunchedEffect
-        val g = tracks.groups.firstOrNull { grp ->
+        val g = tracks.groups.lastOrNull { grp ->
             grp.type == C.TRACK_TYPE_TEXT && (0 until grp.length).any { grp.getTrackFormat(it).label == label }
         } ?: return@LaunchedEffect
         val i = (0 until g.length).first { g.getTrackFormat(it).label == label }
@@ -706,7 +808,9 @@ fun PlayerScreen(
             // ---- subtitles: coloured text with a black border, no background ----
             // Tap the subtitle once to edit it: drag with one finger to move it anywhere on the
             // screen, pinch with two fingers to resize it. Tap it again (or tap elsewhere) to finish.
-            val subShown = if (cueText.isNotEmpty()) cueText
+            val bothCues = (listOf(cueText) + if (subsEnabled) extraSubs.sorted().map { extraCues[it].orEmpty() } else emptyList())
+                .filter { it.isNotEmpty() }.joinToString("\n")
+            val subShown = if (bothCues.isNotEmpty()) bothCues
                 else if (editingSub) lastCue.ifEmpty { "نمونه زیرنویس" } else ""
             // the last text stays during the fade-out, so the subtitle dissolves instead of vanishing
             val subKeepHolder = remember { arrayOf("") }
@@ -1016,21 +1120,39 @@ fun PlayerScreen(
                                     Modifier.verticalScroll(rememberScrollState()),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    // only when the video itself carries several subtitle tracks
+                                    // subtitles inside the video and files loaded from the phone
                                     val textTracks = tracks.groups
                                         .filter { it.type == C.TRACK_TYPE_TEXT && it.isSupported }
                                         .flatMap { g -> (0 until g.length).map { i -> Triple(g, i, g.getTrackFormat(i).nice(i)) } }
-                                    if (textTracks.size > 1) {
-                                        Text("Track", color = Color.White.copy(0.7f), fontSize = 13.sp)
+                                    if (textTracks.isNotEmpty()) {
+                                        Text("Track (pick any)", color = Color.White.copy(0.7f), fontSize = 13.sp)
                                         Row(
                                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            textTracks.forEach { (g, i, name) ->
-                                                GlassChip(
-                                                    { player.pick(C.TRACK_TYPE_TEXT, g, i) },
-                                                    icon = if (subsEnabled && g.isTrackSelected(i)) Icons.Rounded.Check else null,
-                                                    label = name
+                                            val main = if (!subsEnabled) -1
+                                                else textTracks.indexOfFirst { (g, i, _) -> g.isTrackSelected(i) }
+                                            textTracks.forEachIndexed { n, (g, i, name) ->
+                                                val on = n == main || (main >= 0 && n in extraSubs)
+                                                TrackChip(
+                                                    onClick = {
+                                                        val next = extraSubs.minOrNull()
+                                                        when {
+                                                            main < 0 -> { extraSubs = emptySet(); player.pick(C.TRACK_TYPE_TEXT, g, i) }
+                                                            n in extraSubs -> extraSubs = extraSubs - n
+                                                            n != main -> extraSubs = extraSubs + n
+                                                            next != null -> {
+                                                                // main one switched off: another takes its place
+                                                                val (ng, ni, _) = textTracks[next]
+                                                                extraSubs = extraSubs - next
+                                                                player.pick(C.TRACK_TYPE_TEXT, ng, ni)
+                                                            }
+                                                            else -> player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+                                                        }
+                                                    },
+                                                    selected = on,
+                                                    label = "${n + 1}. $name"
                                                 )
                                             }
                                         }
@@ -1082,7 +1204,7 @@ fun PlayerScreen(
                                     Slider(
                                         value = subBorder, onValueChange = { subBorder = it }, valueRange = 0f..8f,
                                         colors = SliderDefaults.colors(
-                                            thumbColor = Color.White, activeTrackColor = Color.White,
+                                            thumbColor = Color.White, activeTrackColor = Purple,
                                             inactiveTrackColor = Color.White.copy(0.2f)
                                         )
                                     )
@@ -1109,7 +1231,7 @@ fun PlayerScreen(
                                         }
                                     }
                                     GlassChip(
-                                        { menu = null; subPicker.launch(arrayOf("*/*")) },
+                                        { menu = null; resumeAfterPick = player.playWhenReady; subPicker.launch(arrayOf("*/*")) },
                                         Modifier.fillMaxWidth(), icon = Icons.Rounded.FolderOpen, label = "Load subtitle from file…"
                                     )
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
